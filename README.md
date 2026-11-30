@@ -1,75 +1,15 @@
 # salt-dependency-manager
 
-Salt formula for materializing a complete, ordered repository graph and writing
-the Salt roots for one environment. The formula is intended to be pinned as a
-submodule of a root project and applied in a dedicated bootstrap Salt process.
+Materializes a pinned, ordered repository graph and writes Salt `file_roots` and `pillar_roots` for one environment. Root projects pin this formula as a Git submodule. It manages only its own drop-in for each selected Salt side.
 
-## Contract
+## Input
 
-The only input is the compiled `salt_dependency_manager` Pillar mapping:
+[`pillar.example`](pillar.example) shows the `salt_dependency_manager` mapping. `schema` is `1`, `saltenv` labels the environment, `sides` selects `master`, `minion` or both, and `repository_order` sets precedence. `install_path` is the default checkout directory. `repositories` describes local absolute paths or Git URLs and revisions, with optional `update` and `git_options`. Root paths are relative to each checkout and can be empty. See [the formula](salt_dependency_manager/init.sls) for defaults and allowed Git options.
 
-```yaml
-salt_dependency_manager:
-  schema: 1
-  saltenv: example
-  sides: [minion]
-  install_path: /root
-  repository_order: [project, salt_lib]
-  repositories:
-    project:
-      source: local
-      path: /root/project
-      state_roots: ['.']
-      pillar_roots: []
-    salt_lib:
-      source: git
-      url: git@github.com:necr0manth/salt-lib.git
-      ref: 547c56d52c756a941d64c22bf98d7d038fcc88ac
-      state_roots: ['.']
-      pillar_roots: []
-```
+## Commands
 
-`schema` must be `1`. `saltenv` names the generated root environment. `sides`
-is a non-empty unique list containing `minion`, `master`, or both.
-`repository_order` must list every repository ID exactly once and determines
-root precedence.
-
-A `local` repository requires an existing absolute `path` and is never cloned
-or updated. A `git` repository requires `url`; its target is an explicit
-absolute `path`, or `<install_path>/<URL basename>` when `path` is omitted.
-Repositories default to `ref: HEAD`, `state_roots: ['.']`,
-`pillar_roots: ['pillar']`, `update: true`, and `git_options: {}`. Root arrays
-may be empty. Roots must be relative, must exist after materialization, and may
-not escape the repository lexically or through symlinks.
-
-`git_options` accepts only Salt 3008 `git.latest` options: `branch`, `user`,
-`password`, `force_checkout`, `force_clone`, `force_fetch`, `force_reset`,
-`submodules`, `bare`, `mirror`, `remote`, `fetch_tags`, `sync_tags`, `depth`,
-`identity`, `https_user`, `https_pass`, `refspec_branch`, `refspec_tag`, and
-`output_encoding`. Manager-owned `name`, `target`, `rev`, `update_head`, and
-`require`, state requisites, global options, and unknown keys are rejected.
-
-## Ownership and execution
-
-For each selected side the formula owns exactly:
-
-```text
-/etc/salt/<side>.d/50-salt-dependency-manager-<saltenv>.conf
-```
-
-The file contains only the generated `file_roots` and `pillar_roots`. The
-formula does not set `file_client`, add arbitrary roots, manage services, or
-restart daemons. For each unselected side it removes only the exact manager
-file above. It does not clean up any other configuration.
-
-Bootstrap and normal state execution are separate processes because Salt does
-not reload roots written during an already running state compilation:
-
-```console
-salt-call --local state.apply salt_dependency_manager \
-  saltenv=example_dependencies pillarenv=example_dependencies
-salt-call --local state.apply saltenv=example pillarenv=example
-```
-
-Applying the dependency state repeatedly is idempotent when repositories and
-the generated configuration are already at their declared state.
+- `git submodule update --init` checks out the project's pinned manager.
+- `sudo ./dependencies.sh` installs this repository's roots on the current machine using a sibling `salt-local-bootstrap` checkout.
+- `sudo bash ../salt-local-bootstrap/salt-local-bootstrap.sh --prepare-salt-ssh "$PWD"` publishes the controller roots separately from local installation.
+- `sudo salt-call --local state.apply salt_dependency_manager saltenv=example_dependencies pillarenv=example_dependencies` runs the manager once the example bootstrap roots are configured.
+- `sudo salt-call --local state.apply saltenv=example pillarenv=example` uses the generated roots in a separate Salt process. A repeat manager apply should make no changes.
