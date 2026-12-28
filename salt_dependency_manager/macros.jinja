@@ -1,12 +1,16 @@
-{#- Schema-1 dependency renderer. The compiled pillar mapping is its only input. #}
+{#- Schema-2 dependency renderer. The compiled pillar mapping is its only input. #}
 
 {%- macro render_manager(config) -%}
     {%- if config is not mapping %}
         {%- do raise('salt-dependency-manager: salt_dependency_manager must be a mapping') %}
     {%- endif %}
 
-    {%- if config.get('schema') is not integer or config.get('schema') != 1 %}
-        {%- do raise('salt-dependency-manager: schema must be 1') %}
+    {%- if config.get('schema') is not integer or config.get('schema') != 2 %}
+        {%- do raise('salt-dependency-manager: schema must be 2') %}
+    {%- endif %}
+
+    {%- if config.get('install_path') is not none %}
+        {%- do raise('salt-dependency-manager: install_path was removed; set path on each repository') %}
     {%- endif %}
 
     {%- set saltenv = config.get('saltenv') %}
@@ -54,25 +58,26 @@
         {%- do raise('salt-dependency-manager: repository_order must contain every repository exactly once') %}
     {%- endif %}
 
-    {%- set install_path = config.get('install_path') %}
-    {%- if install_path is not none and (install_path is not string or not install_path.startswith('/')) %}
-        {%- do raise('salt-dependency-manager: install_path must be an absolute path') %}
-    {%- endif %}
-
     {%- set normalized_repositories = [] %}
     {%- set canonical_paths = [] %}
     {%- set file_roots = [] %}
     {%- set pillar_roots = [] %}
     {%- set git_repository_ids = [] %}
-    {%- set owned_git_options = ['name', 'target', 'rev', 'update_head', 'require'] %}
+    {%- set owned_git_options = [
+        'name',
+        'target',
+        'rev',
+        'update_head',
+        'require',
+        'force_checkout',
+        'force_fetch',
+        'force_reset'
+    ] %}
     {%- set allowed_git_options = [
         'branch',
         'user',
         'password',
-        'force_checkout',
         'force_clone',
-        'force_fetch',
-        'force_reset',
         'submodules',
         'bare',
         'mirror',
@@ -100,13 +105,9 @@
         {%- if source not in ['local', 'git'] %}
             {%- do raise("salt-dependency-manager: repository '" ~ repository_id ~ "' source must be local or git") %}
         {%- endif %}
-        {%- set ref = repository.get('ref', 'HEAD') %}
-        {%- if ref is not string or not ref %}
-            {%- do raise("salt-dependency-manager: repository '" ~ repository_id ~ "' ref must be a non-empty string") %}
-        {%- endif %}
-        {%- set update = repository.get('update', true) %}
-        {%- if update is not sameas true and update is not sameas false %}
-            {%- do raise("salt-dependency-manager: repository '" ~ repository_id ~ "' update must be boolean") %}
+        {%- set repository_path = repository.get('path') %}
+        {%- if repository_path is not string or not repository_path.startswith('/') %}
+            {%- do raise("salt-dependency-manager: repository '" ~ repository_id ~ "' requires an absolute path in dependency_pillars/local.sls") %}
         {%- endif %}
         {%- set git_options = repository.get('git_options', {}) %}
         {%- if git_options is not mapping %}
@@ -125,9 +126,8 @@
         {%- endfor %}
 
         {%- if source == 'local' %}
-            {%- set repository_path = repository.get('path') %}
-            {%- if repository_path is not string or not repository_path.startswith('/') %}
-                {%- do raise("salt-dependency-manager: local repository '" ~ repository_id ~ "' requires an absolute path") %}
+            {%- if repository.get('mode') is not none %}
+                {%- do raise("salt-dependency-manager: repository '" ~ repository_id ~ "' mode is only valid for git repositories") %}
             {%- endif %}
             {%- if not salt['file.directory_exists'](repository_path) %}
                 {%- do raise("salt-dependency-manager: local repository '" ~ repository_id ~ "' path does not exist") %}
@@ -138,28 +138,25 @@
             {%- endif %}
             {%- set canonical_repository_path = realpath_result.get('stdout') %}
             {%- set url = none %}
+            {%- set ref = none %}
+            {%- set update = false %}
+            {%- set mode = none %}
         {%- else %}
             {%- set url = repository.get('url') %}
             {%- if url is not string or not url|trim %}
                 {%- do raise("salt-dependency-manager: git repository '" ~ repository_id ~ "' requires a non-empty url") %}
             {%- endif %}
-            {%- set repository_path = repository.get('path') %}
-            {%- if repository_path is not none %}
-                {%- if repository_path is not string or not repository_path.startswith('/') %}
-                    {%- do raise("salt-dependency-manager: git repository '" ~ repository_id ~ "' path must be absolute") %}
-                {%- endif %}
-            {%- else %}
-                {%- if install_path is not string or not install_path.startswith('/') %}
-                    {%- do raise("salt-dependency-manager: git repository '" ~ repository_id ~ "' requires an absolute install_path") %}
-                {%- endif %}
-                {%- set clean_url = url|trim %}
-                {%- set clean_url = clean_url[:-1] if clean_url.endswith('/') else clean_url %}
-                {%- set repository_name = clean_url.split('/')[-1] %}
-                {%- set repository_name = repository_name[:-4] if repository_name.endswith('.git') else repository_name %}
-                {%- if not repository_name or not (repository_name|regex_match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')) %}
-                    {%- do raise("salt-dependency-manager: git repository '" ~ repository_id ~ "' URL has an unsafe repository basename") %}
-                {%- endif %}
-                {%- set repository_path = install_path.rstrip('/') ~ '/' ~ repository_name %}
+            {%- set ref = repository.get('ref', 'HEAD') %}
+            {%- if ref is not string or not ref %}
+                {%- do raise("salt-dependency-manager: repository '" ~ repository_id ~ "' ref must be a non-empty string") %}
+            {%- endif %}
+            {%- set mode = repository.get('mode') %}
+            {%- if mode not in ['force', 'verify'] %}
+                {%- do raise("salt-dependency-manager: repository '" ~ repository_id ~ "' mode must be force or verify") %}
+            {%- endif %}
+            {%- set update = repository.get('update', true) %}
+            {%- if update is not sameas true and update is not sameas false %}
+                {%- do raise("salt-dependency-manager: repository '" ~ repository_id ~ "' update must be boolean") %}
             {%- endif %}
             {%- set realpath_result = salt['cmd.run_all'](['realpath', '-m', '--', repository_path], python_shell=false) %}
             {%- if realpath_result.get('retcode') != 0 %}
@@ -220,6 +217,7 @@
         {%- do normalized_repositories.append({
             'id': repository_id,
             'source': source,
+            'mode': mode,
             'path': repository_path,
             'canonical_path': canonical_repository_path,
             'url': url,
@@ -237,6 +235,58 @@ salt_dependency_manager_git:
     - name: git
 
     {%- endif %}
+    {%- set exists_script = "import base64,os,sys; raise SystemExit(0 if os.path.exists(base64.b64decode(sys.argv[1]).decode('utf-8')) else 1)" %}
+    {%- set verify_script = [
+        "import base64,json,os,subprocess,sys",
+        "decode=lambda value: base64.b64decode(value).decode('utf-8')",
+        "path=os.path.realpath(decode(sys.argv[1]))",
+        "url=decode(sys.argv[2])",
+        "ref=decode(sys.argv[3]) if len(sys.argv)>3 else ''",
+        "def result(ok, message):",
+        "    print(json.dumps({'changed': False, 'comment': message}))",
+        "    raise SystemExit(0 if ok else 1)",
+        "if not os.path.isdir(path):",
+        "    result(False, 'repository path does not exist: ' + path)",
+        "try:",
+        "    top=subprocess.check_output(['git','-C',path,'rev-parse','--show-toplevel'],text=True,stderr=subprocess.DEVNULL).strip()",
+        "except Exception:",
+        "    result(False, 'path is not a Git repository: ' + path)",
+        "if os.path.realpath(top)!=path:",
+        "    result(False, 'path is not the repository root: ' + path)",
+        "try:",
+        "    remote=subprocess.check_output(['git','-C',path,'remote','get-url','origin'],text=True,stderr=subprocess.DEVNULL).strip()",
+        "except Exception:",
+        "    result(False, 'repository has no origin remote: ' + path)",
+        "def normalize(value):",
+        "    value=value.strip().rstrip('/')",
+        "    if value.endswith('.git'):",
+        "        value=value[:-4]",
+        "    if '://' in value:",
+        "        value=value.split('://',1)[1]",
+        "        host,sep,rest=value.partition('/')",
+        "        if '@' in host:",
+        "            host=host.split('@',1)[1]",
+        "        value=host+sep+rest",
+        "    else:",
+        "        host,sep,rest=value.partition(':')",
+        "        if sep:",
+        "            if '@' in host:",
+        "                host=host.split('@',1)[1]",
+        "            value=host+'/'+rest",
+        "    return value.rstrip('/')",
+        "if normalize(remote)!=normalize(url):",
+        "    result(False, 'repository origin does not match expected URL: ' + remote)",
+        "if ref:",
+        "    try:",
+        "        head=subprocess.check_output(['git','-C',path,'rev-parse','--verify','HEAD'],text=True,stderr=subprocess.DEVNULL).strip()",
+        "        wanted=subprocess.check_output(['git','-C',path,'rev-parse','--verify',ref+'^{commit}'],text=True,stderr=subprocess.DEVNULL).strip()",
+        "    except Exception:",
+        "        result(False, 'cannot verify requested ref in repository: ' + ref)",
+        "    if head != wanted:",
+        "        result(False, 'repository HEAD ' + head + ' does not match requested ref ' + wanted)",
+        "print(json.dumps({'changed': False, 'comment': 'repository verified'}))"
+    ]|join('\n') %}
+
     {%- for repository in normalized_repositories if repository.source == 'git' %}
 salt_dependency_manager_repository_{{ repository.id }}:
   git.latest:
@@ -244,11 +294,35 @@ salt_dependency_manager_repository_{{ repository.id }}:
     - target: {{ repository.path|json }}
     - rev: {{ repository.ref|json }}
     - update_head: {{ repository['update']|yaml }}
+        {%- if repository.mode == 'force' %}
+    - force_checkout: true
+    - force_reset: true
+    - force_fetch: true
+        {%- endif %}
+        {%- if repository.mode == 'verify' %}
+    - unless: >-
+        python3 -c
+        {{ exists_script|json }}
+        {{ salt['hashutil.base64_b64encode'](repository.path)|json }}
+        {%- endif %}
         {%- for option_name, option_value in repository.git_options.items() %}
     - {{ option_name|json }}: {{ option_value|json }}
         {%- endfor %}
     - require:
       - pkg: salt_dependency_manager_git
+
+salt_dependency_manager_repository_{{ repository.id }}_verify:
+  cmd.run:
+    - name: >-
+        python3 -c
+        {{ "import base64,sys;exec(base64.b64decode(sys.argv.pop(1)))"|json }}
+        {{ salt['hashutil.base64_b64encode'](verify_script)|json }}
+        {{ salt['hashutil.base64_b64encode'](repository.path)|json }}
+        {{ salt['hashutil.base64_b64encode'](repository.url)|json }}
+        {{ salt['hashutil.base64_b64encode'](repository.ref if repository.mode == 'force' else '')|json }}
+    - stateful: true
+    - require:
+      - git: salt_dependency_manager_repository_{{ repository.id }}
 
         {%- for root_kind, roots in [('state', repository.state_roots), ('pillar', repository.pillar_roots)] %}
             {%- for root in roots %}
@@ -261,7 +335,7 @@ salt_dependency_manager_{{ repository.id }}_{{ root_kind }}_root_{{ loop.index }
         {{ salt['hashutil.base64_b64encode'](root)|json }}
     - stateful: true
     - require:
-      - git: salt_dependency_manager_repository_{{ repository.id }}
+      - cmd: salt_dependency_manager_repository_{{ repository.id }}_verify
 
             {%- endfor %}
         {%- endfor %}
@@ -279,6 +353,7 @@ salt_dependency_manager_{{ side }}_config_directory:
       - pkg: salt_dependency_manager_git
                 {%- for repository in normalized_repositories if repository.source == 'git' %}
       - git: salt_dependency_manager_repository_{{ repository.id }}
+      - cmd: salt_dependency_manager_repository_{{ repository.id }}_verify
                     {%- for root_kind, roots in [('state', repository.state_roots), ('pillar', repository.pillar_roots)] %}
                         {%- for root in roots %}
       - cmd: salt_dependency_manager_{{ repository.id }}_{{ root_kind }}_root_{{ loop.index }}
@@ -317,6 +392,7 @@ salt_dependency_manager_{{ side }}_config:
       - pkg: salt_dependency_manager_git
                 {%- for repository in normalized_repositories if repository.source == 'git' %}
       - git: salt_dependency_manager_repository_{{ repository.id }}
+      - cmd: salt_dependency_manager_repository_{{ repository.id }}_verify
                     {%- for root_kind, roots in [('state', repository.state_roots), ('pillar', repository.pillar_roots)] %}
                         {%- for root in roots %}
       - cmd: salt_dependency_manager_{{ repository.id }}_{{ root_kind }}_root_{{ loop.index }}

@@ -10,43 +10,67 @@ The only input is the compiled `salt_dependency_manager` Pillar mapping:
 
 ```yaml
 salt_dependency_manager:
-  schema: 1
+  schema: 2
   saltenv: example
   sides: [minion]
-  install_path: /root
   repository_order: [project, salt_lib]
   repositories:
     project:
       source: local
-      path: /root/project
       state_roots: ['.']
       pillar_roots: []
     salt_lib:
       source: git
       url: git@github.com:necr0manth/salt-lib.git
       ref: 547c56d52c756a941d64c22bf98d7d038fcc88ac
+      mode: force
       state_roots: ['.']
       pillar_roots: []
 ```
 
-`schema` must be `1`. `saltenv` names the generated root environment. `sides`
+`schema` must be `2`. `saltenv` names the generated root environment. `sides`
 is a non-empty unique list containing `minion`, `master`, or both.
 `repository_order` must list every repository ID exactly once and determines
 root precedence.
 
+Every repository entry requires an explicit absolute `path` in the compiled
+Pillar. Paths are machine-specific and are therefore kept in the ignored
+`dependency_pillars/local.sls` override, which is loaded after the tracked
+dependency declaration:
+
+```yaml
+salt_dependency_manager:
+  repositories:
+    project:
+      path: /root/project
+    salt_lib:
+      path: /root/salt-lib
+      mode: verify
+```
+
 A `local` repository requires an existing absolute `path` and is never cloned
-or updated. A `git` repository requires `url`; its target is an explicit
-absolute `path`, or `<install_path>/<URL basename>` when `path` is omitted.
+or updated.
+
+A `git` repository requires `url`, an absolute `path`, and `mode`:
+
+- `force` checks out the requested `ref` even when the current checkout is
+  newer or has diverged, forcing a reset/checkout to the pinned revision.
+- `verify` checks that the existing path is a Git repository with the expected
+  repository URL and leaves it unchanged. When the path is missing, it clones
+  the repository and installs the selected `ref`.
+
+The local override may also override `sides` or other declaration fields. The
+tracked dependency pillar never contains machine paths or install paths.
 Repositories default to `ref: HEAD`, `state_roots: ['.']`,
 `pillar_roots: ['pillar']`, `update: true`, and `git_options: {}`. Root arrays
 may be empty. Roots must be relative, must exist after materialization, and may
 not escape the repository lexically or through symlinks.
 
 `git_options` accepts only Salt 3008 `git.latest` options: `branch`, `user`,
-`password`, `force_checkout`, `force_clone`, `force_fetch`, `force_reset`,
-`submodules`, `bare`, `mirror`, `remote`, `fetch_tags`, `sync_tags`, `depth`,
-`identity`, `https_user`, `https_pass`, `refspec_branch`, `refspec_tag`, and
-`output_encoding`. Manager-owned `name`, `target`, `rev`, `update_head`, and
+`password`, `force_clone`, `submodules`, `bare`, `mirror`, `remote`,
+`fetch_tags`, `sync_tags`, `depth`, `identity`, `https_user`, `https_pass`,
+`refspec_branch`, `refspec_tag`, and `output_encoding`. Manager-owned `name`,
+`target`, `rev`, `update_head`, `force_checkout`, `force_fetch`, `force_reset`,
 `require`, state requisites, global options, and unknown keys are rejected.
 
 ## Ownership and execution
@@ -66,9 +90,11 @@ Bootstrap and normal state execution are separate processes because Salt does
 not reload roots written during an already running state compilation:
 
 ```console
-salt-call --local state.apply salt_dependency_manager \
-  saltenv=example_dependencies pillarenv=example_dependencies
-salt-call --local state.apply saltenv=example pillarenv=example
+salt-call --local --retcode-passthrough \
+  --file-root salt-dependency-manager \
+  --pillar-root dependency_pillars \
+  state.apply salt_dependency_manager
+salt-call --local --retcode-passthrough state.apply saltenv=example pillarenv=example
 ```
 
 Applying the dependency state repeatedly is idempotent when repositories and
